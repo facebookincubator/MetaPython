@@ -108,11 +108,14 @@ class TestDelayedFreeReentrancy(unittest.TestCase):
             finalized = []
             holders = self.queue_finalizers(lambda: finalized.append(None))
             worker = threading.Thread(target=objects.clear)
+            midpoint = len(holders) // 2
             with threading_helper.start_threads([worker]):
-                for h in holders:
+                for h in holders[:midpoint]:
                     h.__dict__ = {}
             self.assertEqual(len(merged), self.ROUNDS)
-            self.assertTrue(finalized)
+            for h in holders[midpoint:]:
+                h.__dict__ = {}
+            self.assertGreaterEqual(len(finalized), midpoint)
 
 
 if __name__ == "__main__":
