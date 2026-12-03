@@ -1295,6 +1295,17 @@ convertbuffer(PyObject *arg, const void **p, const char **errmsg)
 
     if (getbuffer(arg, &view, errmsg) < 0)
         return -1;
+    /* The pointer is borrowed for the whole call, and once the view is
+       released below only the caller's reference to arg keeps anything alive,
+       so the buffer has to be arg's own.  An exporter that lends out memory
+       owned by another object -- a type with a Python __buffer__ method, or a
+       C type that hands over a view of something else -- leaves its own
+       bf_releasebuffer slot empty, yet frees that memory here. */
+    if (view.obj != NULL && view.obj != arg) {
+        PyBuffer_Release(&view);
+        *errmsg = "read-only bytes-like object";
+        return -1;
+    }
     count = view.len;
     *p = view.buf;
     PyBuffer_Release(&view);
