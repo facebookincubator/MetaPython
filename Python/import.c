@@ -4117,7 +4117,9 @@ add_lazy_modules(PyThreadState *tstate, PyObject *builtins, PyObject *name, PyOb
             if (parent_dict == NULL) {
                 goto error;
             }
-            if (PyDict_CheckExact(parent_dict)) {
+            /* Only a module resolves a lazy child set on it; on a stand-in such as a
+             * mock, reading the child returns the child itself, so import eagerly. */
+            if (PyModule_Check(parent_module) && PyDict_CheckExact(parent_dict)) {
                 int res = has_lazy_submodule(parent_module, child);
                 if (res < 0) {
                     goto error;
