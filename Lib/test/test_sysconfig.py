@@ -635,7 +635,10 @@ class TestSysConfig(unittest.TestCase, VirtualEnvironmentMixin):
 
     def test_abi_debug(self):
         ABIFLAGS = sysconfig.get_config_var('ABIFLAGS')
-        if support.Py_DEBUG:
+        if os.name == 'posix':
+            # POSIX debug builds can share the release ABI.
+            self.assertEqual(ABIFLAGS, sys.abiflags)
+        elif support.Py_DEBUG:
             self.assertIn('d', ABIFLAGS)
         else:
             self.assertNotIn('d', ABIFLAGS)
