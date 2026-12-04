@@ -68,6 +68,8 @@ to avoid the expense of doing their own locking).
 
 
 #ifdef HAVE_THREAD_LOCAL
+/* Exported so builtin modules linked outside libpython can use it. */
+__attribute__((visibility("default"), tls_model("initial-exec")))
 _Py_thread_local PyThreadState *_Py_tss_tstate = NULL;
 #endif
 
