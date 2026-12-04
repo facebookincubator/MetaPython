@@ -932,6 +932,109 @@ class Bytes_TestCase(unittest.TestCase):
         self.assertRaises(TypeError, getargs_empty, 'x', 'y', 'z', a=1, b=2)
 
 
+class BorrowedBuffer_TestCase(unittest.TestCase):
+    # "y", "y#", "s#" and "z#" hand the C function a pointer into a buffer that
+    # the parser has already released, so they only accept an object that owns
+    # the memory itself.  The same holds for the deprecated
+    # PyObject_As{Char,Read,Write}Buffer.
+    @staticmethod
+    def _exporters():
+        from _testcapi import testFreshOwnerBuf
+
+        class Exporter:
+            def __buffer__(self, flags):
+                return memoryview(bytearray(b'exported'))
+
+        class Inherited(Exporter):
+            pass
+
+        class Assigned:
+            pass
+        Assigned.__buffer__ = Exporter.__buffer__
+
+        class Forwarding(bytes):
+            def __buffer__(self, flags):
+                return super().__buffer__(flags)
+
+        return (
+            ('__buffer__', Exporter(), b'exported'),
+            ('inherited __buffer__', Inherited(), b'exported'),
+            ('__buffer__ assigned later', Assigned(), b'exported'),
+            ('__buffer__ forwarding to bytes', Forwarding(b'exported'), b'exported'),
+            ('a C exporter lending a new object', testFreshOwnerBuf(), b'F' * 4096),
+        )
+
+    def test_formats_that_borrow_a_buffer(self):
+        import _testcapi
+        from _testcapi import (getargs_s_hash, getargs_s_star, getargs_w_star,
+                               getargs_y, getargs_y_hash, getargs_y_star,
+                               getargs_z_hash, getargs_z_star)
+
+        rejected = [(label, obj) for label, obj, _ in self._exporters()]
+        rejected += [('bytearray', bytearray(b'exported')),
+                     ('memoryview', memoryview(b'exported'))]
+        for format, parse in (('y', getargs_y), ('y#', getargs_y_hash),
+                              ('s#', getargs_s_hash), ('z#', getargs_z_hash)):
+            self.assertEqual(parse(b'exported'), b'exported', format)
+            for label, obj in rejected:
+                where = '%s with %s' % (format, label)
+                with self.assertRaises(TypeError, msg=where) as caught:
+                    parse(obj)
+                self.assertIn('bytes-like object', str(caught.exception), where)
+
+        # The formats that keep the view for the whole call take them all.
+        for format, parse in (('y*', getargs_y_star), ('s*', getargs_s_star),
+                              ('z*', getargs_z_star)):
+            for label, obj, expected in self._exporters():
+                self.assertEqual(parse(obj), expected,
+                                 '%s with %s' % (format, label))
+        self.assertEqual(getargs_w_star(bytearray(b'exported')), b'[xporte]')
+        self.assertEqual(getargs_w_star(_testcapi.testFreshOwnerWBuf()),
+                         b'[' + b'W' * 4094 + b']')
+
+    def test_legacy_c_api_that_borrows_a_buffer(self):
+        # PyObject_As{Char,Read,Write}Buffer have no header declaration in the
+        # newer versions, so the test reaches them through ctypes.
+        import ctypes
+
+        import _testcapi
+
+        class Writable:
+            def __buffer__(self, flags):
+                return memoryview(bytearray(b'exported'))
+
+        def call(name, obj):
+            func = getattr(ctypes.pythonapi, name)
+            func.restype = ctypes.c_int
+            func.argtypes = [ctypes.py_object,
+                             ctypes.POINTER(ctypes.c_void_p),
+                             ctypes.POINTER(ctypes.c_ssize_t)]
+            buffer = ctypes.c_void_p()
+            length = ctypes.c_ssize_t()
+            func(obj, ctypes.byref(buffer), ctypes.byref(length))
+            return ctypes.string_at(buffer, length.value)
+
+        for name in ('PyObject_AsCharBuffer', 'PyObject_AsReadBuffer'):
+            self.assertEqual(call(name, b'exported'), b'exported', name)
+            # an object that owns its buffer is still accepted
+            self.assertEqual(call(name, bytearray(b'exported')), b'exported', name)
+            for label, obj, _ in self._exporters():
+                where = '%s with %s' % (name, label)
+                with self.assertRaises(TypeError, msg=where):
+                    call(name, obj)
+
+        name = 'PyObject_AsWriteBuffer'
+        self.assertEqual(call(name, bytearray(b'exported')), b'exported', name)
+        self.assertEqual(call(name, memoryview(bytearray(b'exported'))),
+                         b'exported', name)
+        with self.assertRaises(TypeError, msg=name):
+            call(name, b'exported')
+        with self.assertRaises(TypeError, msg='%s with __buffer__' % name):
+            call(name, Writable())
+        with self.assertRaises(TypeError, msg='%s with a C exporter' % name):
+            call(name, _testcapi.testFreshOwnerWBuf())
+
+
 class String_TestCase(unittest.TestCase):
     def test_C(self):
         from _testcapi import getargs_C

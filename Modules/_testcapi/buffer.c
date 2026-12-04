@@ -2,6 +2,8 @@
 
 #include "parts.h"
 
+#include <string.h>
+
 
 #include <stddef.h>                 // offsetof
 
@@ -133,8 +135,83 @@ static PyMethodDef test_methods[] = {
     {NULL},
 };
 
+
+/* An exporter whose view belongs to a new object it does not keep a reference
+   to: releasing the view frees the memory.  Formats that borrow a pointer out
+   of a released view must reject it. */
+static int
+freshowner_getbuf(PyObject *self, Py_buffer *view, int flags)
+{
+    PyObject *owner = PyBytes_FromStringAndSize(NULL, 4096);
+    if (owner == NULL) {
+        return -1;
+    }
+    memset(PyBytes_AS_STRING(owner), 'F', 4096);
+    int res = PyBuffer_FillInfo(view, owner, PyBytes_AS_STRING(owner),
+                                PyBytes_GET_SIZE(owner), 1, flags);
+    Py_DECREF(owner);
+    return res;
+}
+
+static PyBufferProcs freshowner_as_buffer = {
+    .bf_getbuffer = freshowner_getbuf,
+};
+
+
+/* The same, but writable: the view is taken from a fresh bytearray this type
+   does not keep, so releasing the view frees it. */
+static int
+freshownerw_getbuf(PyObject *self, Py_buffer *view, int flags)
+{
+    PyObject *owner = PyByteArray_FromStringAndSize(NULL, 4096);
+    if (owner == NULL) {
+        return -1;
+    }
+    memset(PyByteArray_AS_STRING(owner), 'W', 4096);
+    int res = PyObject_GetBuffer(owner, view, flags);
+    Py_DECREF(owner);
+    return res;
+}
+
+static PyBufferProcs freshownerw_as_buffer = {
+    .bf_getbuffer = freshownerw_getbuf,
+};
+
+static PyTypeObject testFreshOwnerWType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "testFreshOwnerWBuf",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_new = PyType_GenericNew,
+    .tp_as_buffer = &freshownerw_as_buffer,
+};
+
+static PyTypeObject testFreshOwnerType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "testFreshOwnerBuf",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_new = PyType_GenericNew,
+    .tp_as_buffer = &freshowner_as_buffer,
+};
+
+
 int
 _PyTestCapi_Init_Buffer(PyObject *m) {
+    if (PyType_Ready(&testFreshOwnerType) < 0) {
+        return -1;
+    }
+    if (PyModule_AddObjectRef(m, "testFreshOwnerBuf",
+                              (PyObject *)&testFreshOwnerType)) {
+        return -1;
+    }
+    if (PyType_Ready(&testFreshOwnerWType) < 0) {
+        return -1;
+    }
+    if (PyModule_AddObjectRef(m, "testFreshOwnerWBuf",
+                              (PyObject *)&testFreshOwnerWType)) {
+        return -1;
+    }
     if (PyType_Ready(&testBufType) < 0) {
         return -1;
     }
