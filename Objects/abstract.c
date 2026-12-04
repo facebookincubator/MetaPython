@@ -356,6 +356,15 @@ as_read_buffer(PyObject *obj, const void **buffer, Py_ssize_t *buffer_len)
     if (PyObject_GetBuffer(obj, &view, PyBUF_SIMPLE) != 0)
         return -1;
 
+    /* The pointer outlives the view, so the buffer has to belong to obj
+       itself: releasing a view exported by another object can free it. */
+    if (view.obj != NULL && view.obj != obj) {
+        PyBuffer_Release(&view);
+        PyErr_SetString(PyExc_TypeError,
+                        "expected a bytes-like object that owns its buffer");
+        return -1;
+    }
+
     *buffer = view.buf;
     *buffer_len = view.len;
     PyBuffer_Release(&view);
@@ -414,6 +423,13 @@ PyObject_AsWriteBuffer(PyObject *obj,
         ((*pb->bf_getbuffer)(obj, &view, PyBUF_WRITABLE) != 0)) {
         PyErr_SetString(PyExc_TypeError,
                         "expected a writable bytes-like object");
+        return -1;
+    }
+
+    if (view.obj != NULL && view.obj != obj) {
+        PyBuffer_Release(&view);
+        PyErr_SetString(PyExc_TypeError,
+                        "expected a bytes-like object that owns its buffer");
         return -1;
     }
 
