@@ -233,6 +233,18 @@ managed_static_type_state_init(PyInterpreterState *interp, PyTypeObject *self,
         assert(!managed_static_type_index_is_set(self));
         if (isbuiltin) {
             index = interp->types.builtins.num_initialized;
+#ifdef META_PYTHON
+            /* Overflowing silently corrupts the extension-type slots that
+               follow in release builds, so fail loudly in every build. */
+            if (index >= _Py_MAX_MANAGED_STATIC_BUILTIN_TYPES) {
+                _Py_FatalErrorFormat(
+                    __func__,
+                    "too many static builtin types: %s needs slot %zu but "
+                    "_Py_MAX_MANAGED_STATIC_BUILTIN_TYPES is %d",
+                    self->tp_name, index,
+                    _Py_MAX_MANAGED_STATIC_BUILTIN_TYPES);
+            }
+#endif
             assert(index < _Py_MAX_MANAGED_STATIC_BUILTIN_TYPES);
         }
         else {
