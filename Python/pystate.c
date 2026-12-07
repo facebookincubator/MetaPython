@@ -71,8 +71,6 @@ to avoid the expense of doing their own locking).
 
 
 /* The attached thread state for the current thread. */
-/* Exported so builtin modules linked outside libpython can use it. */
-__attribute__((visibility("default"), tls_model("initial-exec")))
 _Py_thread_local PyThreadState *_Py_tss_tstate = NULL;
 
 /* The "bound" thread state used by PyGILState_Ensure(),
@@ -81,8 +79,6 @@ _Py_thread_local PyThreadState *_Py_tss_gilstate = NULL;
 
 /* The interpreter of the attached thread state,
    and is same as tstate->interp. */
-/* Exported for the same reason as _Py_tss_tstate above. */
-__attribute__((visibility("default"), tls_model("initial-exec")))
 _Py_thread_local PyInterpreterState *_Py_tss_interp = NULL;
 
 static inline PyThreadState *
