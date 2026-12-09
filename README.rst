@@ -1,4 +1,4 @@
-This is Python version 3.15.2+dev
+This is Python version 3.15.3+dev
 =================================
 
 .. image:: https://github.com/python/cpython/actions/workflows/build.yml/badge.svg?branch=main&event=push
