@@ -5069,6 +5069,24 @@ _imp__maybe_set_parent_attribute_impl(PyObject *module,
                     }
                 }
                 Py_DECREF(attr_name);
+            } else if (attr != child_module && PyModule_Check(attr)) {
+                /* A copy of this module that left sys.modules: replace it,
+                 * as eager imports do. */
+                PyObject *attr_name = NULL;
+                /* -1: lookup error (e.g. MemoryError);
+                 * 0: no __name__, leave it alone. */
+                if (PyDict_GetItemRef(PyModule_GetDict(attr), &_Py_ID(__name__),
+                                      &attr_name) < 0) {
+                    goto error;
+                }
+                if (attr_name != NULL) {
+                    int same = PyUnicode_Check(attr_name) &&
+                               PyUnicode_Equal(attr_name, name);
+                    Py_DECREF(attr_name);
+                    if (same && PyDict_SetItem(parent_dict, child, child_module) < 0) {
+                        goto error;
+                    }
+                }
             }
         } else {
             if (PyDict_SetItem(parent_dict, child, child_module) < 0) {
