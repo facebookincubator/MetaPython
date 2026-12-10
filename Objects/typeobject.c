@@ -3880,6 +3880,16 @@ static PyObject *object_new(PyTypeObject *, PyObject *, PyObject *);
 static int object_init(PyObject *, PyObject *, PyObject *);
 static int update_slot(PyTypeObject *, PyObject *);
 static bool has_slotdef(PyObject *);
+#ifdef Py_GIL_DISABLED
+// Limit the work spent checking subclasses (including repeated visits in a
+// diamond). Keep them alive until after releasing the type and dict locks.
+struct slot_update_refs {
+    size_t count;
+    PyTypeObject *types[16];  // Small on-stack budget for subclass visits.
+};
+static int slot_update_is_noop(PyTypeObject *, PyObject *, PyObject *,
+                               struct slot_update_refs *);
+#endif
 static void fixup_slot_dispatchers(PyTypeObject *);
 static int type_new_set_names(PyTypeObject *);
 static int type_new_init_subclass(PyTypeObject *, PyObject *);
@@ -5778,9 +5788,31 @@ PyType_GetModuleState(PyTypeObject *type)
     return _PyModule_GetState(m);
 }
 
+static PyObject *
+get_module_by_def_recursive(PyObject *bases, PyModuleDef *def)
+{
+    assert(bases != NULL);
+    Py_ssize_t n = PyTuple_GET_SIZE(bases);
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PyTypeObject *base = _PyType_CAST(PyTuple_GET_ITEM(bases, i));
+        if (!_PyType_HasFeature(base, Py_TPFLAGS_HEAPTYPE)) {
+            continue;
+        }
+        PyObject *module = ((PyHeapTypeObject*)base)->ht_module;
+        if (module && _PyModule_GetDef(module) == def) {
+            return module;
+            break;
+        }
+        module = get_module_by_def_recursive(lookup_tp_bases(base), def);
+        if (module != NULL) {
+            return module;
+        }
+    }
+    return NULL;
+}
 
-/* Get the module of the first superclass where the module has the
- * given PyModuleDef.
+/* Return borrowed ref to the module of the first superclass where the module
+ * has the given PyModuleDef.
  */
 PyObject *
 PyType_GetModuleByDef(PyTypeObject *type, PyModuleDef *def)
@@ -5804,28 +5836,33 @@ PyType_GetModuleByDef(PyTypeObject *type, PyModuleDef *def)
     BEGIN_TYPE_LOCK();
 
     PyObject *mro = lookup_tp_mro(type);
-    // The type must be ready
-    assert(mro != NULL);
-    assert(PyTuple_Check(mro));
-    // mro_invoke() ensures that the type MRO cannot be empty.
-    assert(PyTuple_GET_SIZE(mro) >= 1);
-    // Also, the first item in the MRO is the type itself, which
-    // we already checked above. We skip it in the loop.
-    assert(PyTuple_GET_ITEM(mro, 0) == (PyObject *)type);
+    if (mro == NULL) {
+        // If the MRO is already cleared during garbage collection, fall
+        // back to walking tp_bases.
+        res = get_module_by_def_recursive(lookup_tp_bases(type), def);
+    }
+    else {
+        assert(PyTuple_Check(mro));
+        // mro_invoke() ensures that the type MRO cannot be empty.
+        assert(PyTuple_GET_SIZE(mro) >= 1);
+        // Also, the first item in the MRO is the type itself, which
+        // we already checked above. We skip it in the loop.
+        assert(PyTuple_GET_ITEM(mro, 0) == (PyObject *)type);
 
-    Py_ssize_t n = PyTuple_GET_SIZE(mro);
-    for (Py_ssize_t i = 1; i < n; i++) {
-        PyObject *super = PyTuple_GET_ITEM(mro, i);
-        if (!_PyType_HasFeature((PyTypeObject *)super, Py_TPFLAGS_HEAPTYPE)) {
-            // Static types in the MRO need to be skipped
-            continue;
-        }
+        Py_ssize_t n = PyTuple_GET_SIZE(mro);
+        for (Py_ssize_t i = 1; i < n; i++) {
+            PyObject *super = PyTuple_GET_ITEM(mro, i);
+            if (!_PyType_HasFeature((PyTypeObject *)super, Py_TPFLAGS_HEAPTYPE)) {
+                // Static types in the MRO need to be skipped
+                continue;
+            }
 
-        PyHeapTypeObject *ht = (PyHeapTypeObject*)super;
-        PyObject *module = ht->ht_module;
-        if (module && _PyModule_GetDef(module) == def) {
-            res = module;
-            break;
+            PyHeapTypeObject *ht = (PyHeapTypeObject*)super;
+            PyObject *module = ht->ht_module;
+            if (module && _PyModule_GetDef(module) == def) {
+                res = module;
+                break;
+            }
         }
     }
     END_TYPE_LOCK();
@@ -6540,25 +6577,28 @@ type_update_dict(PyTypeObject *type, PyDictObject *dict, PyObject *name,
         return -1;
     }
 
-    if (is_dunder_name(name) && has_slotdef(name)) {
-        types_stop_world();
-        int res = update_slot(type, name);
-        types_start_world();
-#ifdef Py_GIL_DISABLED
-        // TYPE_LOCK may have been released while waiting for stop-the-world.
-        // Invalidate any version tags assigned from the old slots.
-        ASSERT_TYPE_LOCK_HELD();
-        _PyType_Modified_Unlocked(type);
-#endif
-        if (res < 0) {
-            // On the default build, looking up the name in a subclass dict
-            // can call __eq__ of a str subclass key, which can fail.
-            return -1;
-        }
-    }
-
     return 0;
 }
+
+#ifdef Py_GIL_DISABLED
+static int
+update_slot_after_setattr(PyTypeObject *type, PyObject *name, PyObject *value,
+                          struct slot_update_refs *refs)
+{
+    int res = 0;
+    if (!slot_update_is_noop(type, name, value, refs)) {
+        types_stop_world();
+        res = update_slot(type, name);
+        types_start_world();
+    }
+    // Invalidate again even if no slot changed. Comparing a non-str dict
+    // key during the write can cache the old method. Waiting for the world
+    // to stop can also let other threads cache decisions based on old slots.
+    ASSERT_TYPE_LOCK_HELD();
+    _PyType_Modified_Unlocked(type);
+    return res;
+}
+#endif
 
 static int
 type_setattro(PyObject *self, PyObject *name, PyObject *value)
@@ -6639,10 +6679,29 @@ type_setattro(PyObject *self, PyObject *name, PyObject *value)
         }
     }
 
+#ifdef Py_GIL_DISABLED
+    struct slot_update_refs refs;
+    refs.count = 0;
+#endif
     BEGIN_TYPE_DICT_LOCK(dict);
     res = type_update_dict(type, (PyDictObject *)dict, name, value, &old_value);
     assert(_PyType_CheckConsistency(type));
+    if (res == 0) {
+        if (is_dunder_name(name) && has_slotdef(name)) {
+            // The name corresponds to a type slot.
+#ifdef Py_GIL_DISABLED
+            res = update_slot_after_setattr(type, name, value, &refs);
+#else
+            res = update_slot(type, name);
+#endif
+        }
+    }
     END_TYPE_DICT_LOCK();
+#ifdef Py_GIL_DISABLED
+    for (size_t i = 0; i < refs.count; i++) {
+        Py_DECREF(refs.types[i]);
+    }
+#endif
 
 done:
     Py_DECREF(name);
@@ -6658,7 +6717,11 @@ type_dealloc_common(PyTypeObject *type)
     PyObject *bases = lookup_tp_bases(type);
     if (bases != NULL) {
         PyObject *exc = PyErr_GetRaisedException();
+        // The type lock protects tp_subclasses of the bases from being
+        // mutated while another thread iterates over it.
+        BEGIN_TYPE_LOCK();
         remove_all_subclasses(type, bases);
+        END_TYPE_LOCK();
         PyErr_SetRaisedException(exc);
     }
 }
@@ -10384,14 +10447,9 @@ FUNCNAME(PyObject *self, PyObject *other) \
     SLOT1BINFULL(FUNCNAME, FUNCNAME, SLOTNAME, DUNDER, RDUNDER)
 
 static Py_ssize_t
-slot_sq_length(PyObject *self)
+len_result_as_ssize_t(PyObject *res)
 {
-    PyObject* stack[1] = {self};
-    PyObject *res = vectorcall_method(&_Py_ID(__len__), stack, 1);
     Py_ssize_t len;
-
-    if (res == NULL)
-        return -1;
 
     Py_SETREF(res, _PyNumber_Index(res));
     if (res == NULL)
@@ -10409,6 +10467,19 @@ slot_sq_length(PyObject *self)
     assert(len >= 0 || PyErr_ExceptionMatches(PyExc_OverflowError));
     Py_DECREF(res);
     return len;
+}
+
+static Py_ssize_t
+slot_sq_length(PyObject *self)
+{
+    PyObject* stack[1] = {self};
+    PyObject *res = vectorcall_method(&_Py_ID(__len__), stack, 1);
+
+    if (res == NULL) {
+        return -1;
+    }
+
+    return len_result_as_ssize_t(res);
 }
 
 static PyObject *
@@ -10570,7 +10641,6 @@ SLOT0(slot_nb_absolute, __abs__)
 static int
 slot_nb_bool(PyObject *self)
 {
-    int using_len = 0;
     int attr_is_none = 0;
     PyObject *value = maybe_call_special_no_args(self, &_Py_ID(__bool__),
                                                  &attr_is_none);
@@ -10582,10 +10652,11 @@ slot_nb_bool(PyObject *self)
     }
     else if (value == NULL && !PyErr_Occurred()) {
         value = _PyObject_MaybeCallSpecialNoArgs(self, &_Py_ID(__len__));
-        if (value == NULL && !PyErr_Occurred()) {
-            return 1;
+        if (value == NULL) {
+            return PyErr_Occurred() ? -1 : 1;
         }
-        using_len = 1;
+        Py_ssize_t len = len_result_as_ssize_t(value);
+        return len < 0 ? -1 : len > 0;
     }
 
     if (value == NULL) {
@@ -10593,11 +10664,7 @@ slot_nb_bool(PyObject *self)
     }
 
     int result;
-    if (using_len) {
-        /* bool type enforced by slot_nb_len */
-        result = PyObject_IsTrue(value);
-    }
-    else if (PyBool_Check(value)) {
+    if (PyBool_Check(value)) {
         result = PyObject_IsTrue(value);
     }
     else {
@@ -11855,6 +11922,103 @@ update_slot(PyTypeObject *type, PyObject *name)
     return update_subclasses(type, name,
                              update_slots_callback, (void *)ptrs);
 }
+
+#ifdef Py_GIL_DISABLED
+/* Check the slots in 'type' and the subclasses update_slot() would visit.  Note
+ * that this must be done without releasing TYPE_LOCK. */
+static int
+slots_are_generic(PyTypeObject *type, PyObject *name, pytype_slotdef **defs,
+                  struct slot_update_refs *refs)
+{
+    ASSERT_TYPE_LOCK_HELD();
+
+    for (pytype_slotdef **pp = defs; *pp != NULL; pp++) {
+        pytype_slotdef *p = *pp;
+        void **ptr = slotptr(type, p->offset);
+        if (ptr != NULL && *ptr != p->function) {
+            return 0;
+        }
+        if (p->function == slot_tp_call &&
+            (type->tp_flags & Py_TPFLAGS_HAVE_VECTORCALL)) {
+            return 0;
+        }
+    }
+    PyObject *subclasses = lookup_tp_subclasses(type);  // borrowed ref
+    if (subclasses == NULL) {
+        return 1;
+    }
+    Py_ssize_t i = 0;
+    PyObject *ref;
+    while (PyDict_Next(subclasses, &i, NULL, &ref)) {
+        if (refs->count == Py_ARRAY_LENGTH(refs->types)) {
+            // Another visit would exceed the budget for the whole walk
+            // (including repeat visits). Fall back to the normal slot update.
+            return 0;
+        }
+        PyTypeObject *subclass = type_from_ref(ref);
+        if (subclass == NULL) {
+            return 0;
+        }
+        refs->types[refs->count++] = subclass;
+
+        // Prune at overrides, as in recurse_down_subclasses(). Don't block
+        // on the dict lock: detaching could release TYPE_LOCK mid-walk.
+        PyObject *dict = lookup_tp_dict(subclass);
+        if (dict == NULL || !PyDict_Check(dict) ||
+            !PyMutex_LockFast(&dict->ob_mutex)) {
+            return 0;
+        }
+        int overrides = _PyDict_GetItem_ExactUnicode((PyDictObject *)dict,
+                                                     name) != NULL;
+        PyMutex_Unlock(&dict->ob_mutex);
+        if (!overrides && !slots_are_generic(subclass, name, defs, refs)) {
+            return 0;
+        }
+        // Iterating is only safe if TYPE_LOCK was never released.
+        assert(lookup_tp_subclasses(type) == subclasses);
+    }
+    return 1;
+}
+
+/* Return 1 if update_slot() would not change any slot after 'value' was
+   assigned to the slot name 'name' of 'type', so the stop-the-world can be
+   skipped.  Return 0 if slots might change. */
+static int
+slot_update_is_noop(PyTypeObject *type, PyObject *name, PyObject *value,
+                    struct slot_update_refs *refs)
+{
+    ASSERT_TYPE_LOCK_HELD();
+    if (value == NULL || !PyFunction_Check(value)) {
+        return 0;
+    }
+
+#ifndef NDEBUG
+    /* The slotdefs of a slot (they are adjacent) share one generic function,
+       which dispatches to all of their names.  slots_are_generic() compares
+       a slot with the function of the slotdef for the assigned name, while
+       update_one_slot() stores that of whichever slotdef it handled last.
+       If they differed, that comparison could fail for up to date slots. */
+    for (pytype_slotdef *p = slotdefs + 1; p->name != NULL; p++) {
+        assert(p->offset != (p - 1)->offset
+               || p->function == (p - 1)->function);
+    }
+#endif
+
+    /* Collect the slotdefs with this name, as update_slot() does. */
+    pytype_slotdef *defs[MAX_EQUIV];
+    pytype_slotdef **pp = defs;
+    for (pytype_slotdef *p = slotdefs; p->name; p++) {
+        if (p->name_strobj == name) {
+            *pp++ = p;
+        }
+    }
+    *pp = NULL;
+    if (defs[0] == NULL) {
+        return 0;
+    }
+    return slots_are_generic(type, name, defs, refs);
+}
+#endif
 
 /* Store the proper functions in the slot dispatches at class (type)
    definition time, based upon which operations the class overrides in its
