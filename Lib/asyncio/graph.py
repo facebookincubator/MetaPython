@@ -69,8 +69,9 @@ def _build_graph_for_future(
         else:
             break
 
-    if future._asyncio_awaited_by:
-        for parent in future._asyncio_awaited_by:
+    waiters = future._asyncio_awaited_by
+    if waiters:
+        for parent in waiters:
             awaited_by.append(_build_graph_for_future(parent, limit=limit))
 
     if limit is not None:
