@@ -689,6 +689,28 @@ class CallStackTestBase:
         self.assertEqual(len(graph.awaited_by), 1)
         self.assertIs(graph.awaited_by[0].future, parent)
 
+    async def test_current_task_awaited_by_cleared_between_reads(self):
+        parent = asyncio.Future()
+
+        class RacingFuture(asyncio.Future):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self._reads = 0
+
+            @property
+            def _asyncio_awaited_by(self):
+                self._reads += 1
+                if self._reads == 1:
+                    return (parent,)
+                return None
+
+        fut = RacingFuture()
+        with mock.patch.object(asyncio.tasks, 'current_task', return_value=fut):
+            graph = asyncio.capture_call_graph(limit=0)
+        self.assertEqual(fut._reads, 1)
+        self.assertEqual(len(graph.awaited_by), 1)
+        self.assertIs(graph.awaited_by[0].future, parent)
+
 
 @unittest.skipIf(
     not hasattr(asyncio.futures, "_c_future_add_to_awaited_by"),
