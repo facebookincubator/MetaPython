@@ -24,6 +24,10 @@
 
 #ifndef MS_WINDOWS
 
+#ifdef Py_GIL_DISABLED
+static PyMutex uuid_time_lock = {0};
+#endif
+
 static PyObject *
 py_uuid_generate_time_safe(PyObject *Py_UNUSED(context),
                            PyObject *Py_UNUSED(ignored))
@@ -32,7 +36,13 @@ py_uuid_generate_time_safe(PyObject *Py_UNUSED(context),
 #ifdef HAVE_UUID_GENERATE_TIME_SAFE
     int res;
 
+#ifdef Py_GIL_DISABLED
+    PyMutex_Lock(&uuid_time_lock);
+#endif
     res = uuid_generate_time_safe(uuid);
+#ifdef Py_GIL_DISABLED
+    PyMutex_Unlock(&uuid_time_lock);
+#endif
     return Py_BuildValue("y#i", (const char *) uuid, sizeof(uuid), res);
 #elif defined(HAVE_UUID_CREATE)
     uint32_t status;
@@ -45,7 +55,13 @@ py_uuid_generate_time_safe(PyObject *Py_UNUSED(context),
     return Py_BuildValue("y#i", (const char *) &uuid, sizeof(uuid), (int) status);
 # endif /* HAVE_UUID_CREATE */
 #else /* HAVE_UUID_GENERATE_TIME_SAFE */
+#ifdef Py_GIL_DISABLED
+    PyMutex_Lock(&uuid_time_lock);
+#endif
     uuid_generate_time(uuid);
+#ifdef Py_GIL_DISABLED
+    PyMutex_Unlock(&uuid_time_lock);
+#endif
     return Py_BuildValue("y#O", (const char *) uuid, sizeof(uuid), Py_None);
 #endif /* HAVE_UUID_GENERATE_TIME_SAFE */
 }
