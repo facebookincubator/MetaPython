@@ -2331,6 +2331,33 @@ exit:
     return return_value;
 }
 
+PyDoc_STRVAR(_winapi_GetProcessMemoryInfo__doc__,
+"GetProcessMemoryInfo($module, handle, /)\n"
+"--\n"
+"\n"
+"Return the memory usage of the given process handle as a dict.");
+
+#define _WINAPI_GETPROCESSMEMORYINFO_METHODDEF    \
+    {"GetProcessMemoryInfo", (PyCFunction)_winapi_GetProcessMemoryInfo, METH_O, _winapi_GetProcessMemoryInfo__doc__},
+
+static PyObject *
+_winapi_GetProcessMemoryInfo_impl(PyObject *module, HANDLE handle);
+
+static PyObject *
+_winapi_GetProcessMemoryInfo(PyObject *module, PyObject *arg)
+{
+    PyObject *return_value = NULL;
+    HANDLE handle;
+
+    if (!PyArg_Parse(arg, "" F_HANDLE ":GetProcessMemoryInfo", &handle)) {
+        goto exit;
+    }
+    return_value = _winapi_GetProcessMemoryInfo_impl(module, handle);
+
+exit:
+    return return_value;
+}
+
 PyDoc_STRVAR(_winapi_GetTickCount64__doc__,
 "GetTickCount64($module, /)\n"
 "--\n"
@@ -2349,7 +2376,25 @@ _winapi_GetTickCount64(PyObject *module, PyObject *Py_UNUSED(ignored))
     return _winapi_GetTickCount64_impl(module);
 }
 
+PyDoc_STRVAR(_winapi_GetPerformanceInfo__doc__,
+"GetPerformanceInfo($module, /)\n"
+"--\n"
+"\n"
+"Retrieves the performance values.");
+
+#define _WINAPI_GETPERFORMANCEINFO_METHODDEF    \
+    {"GetPerformanceInfo", (PyCFunction)_winapi_GetPerformanceInfo, METH_NOARGS, _winapi_GetPerformanceInfo__doc__},
+
+static PyObject *
+_winapi_GetPerformanceInfo_impl(PyObject *module);
+
+static PyObject *
+_winapi_GetPerformanceInfo(PyObject *module, PyObject *Py_UNUSED(ignored))
+{
+    return _winapi_GetPerformanceInfo_impl(module);
+}
+
 #ifndef _WINAPI_GETSHORTPATHNAME_METHODDEF
     #define _WINAPI_GETSHORTPATHNAME_METHODDEF
 #endif /* !defined(_WINAPI_GETSHORTPATHNAME_METHODDEF) */
-/*[clinic end generated code: output=daa24d62e7db458d input=a9049054013a1b77]*/
+/*[clinic end generated code: output=b8b4de686c3b05b1 input=a9049054013a1b77]*/

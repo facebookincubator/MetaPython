@@ -1172,7 +1172,8 @@ class ListProxy(BaseListProxy):
         self._callmethod('extend', (value,))
         return self
     def __imul__(self, value):
-        self._callmethod('__imul__', (value,))
+        if self._callmethod('__imul__', (value,)) is NotImplemented:
+            return NotImplemented
         return self
 
     __class_getitem__ = classmethod(types.GenericAlias)
@@ -1190,7 +1191,8 @@ _BaseDictProxy._method_to_typeid_ = {
     }
 class DictProxy(_BaseDictProxy):
     def __ior__(self, value):
-        self._callmethod('__ior__', (value,))
+        if self._callmethod('__ior__', (value,)) is NotImplemented:
+            return NotImplemented
         return self
 
     __class_getitem__ = classmethod(types.GenericAlias)
@@ -1210,21 +1212,25 @@ _BaseSetProxy = MakeProxyType("_BaseSetProxy", (
 
 class SetProxy(_BaseSetProxy):
     def __ior__(self, value):
-        self._callmethod('__ior__', (value,))
+        if self._callmethod('__ior__', (value,)) is NotImplemented:
+            return NotImplemented
         return self
     def __iand__(self, value):
-        self._callmethod('__iand__', (value,))
+        if self._callmethod('__iand__', (value,)) is NotImplemented:
+            return NotImplemented
         return self
     def __ixor__(self, value):
-        self._callmethod('__ixor__', (value,))
+        if self._callmethod('__ixor__', (value,)) is NotImplemented:
+            return NotImplemented
         return self
     def __isub__(self, value):
-        self._callmethod('__isub__', (value,))
+        if self._callmethod('__isub__', (value,)) is NotImplemented:
+            return NotImplemented
         return self
 
     __class_getitem__ = classmethod(types.GenericAlias)
 
-collections.abc.MutableMapping.register(_BaseSetProxy)
+collections.abc.MutableSet.register(_BaseSetProxy)
 
 
 ArrayProxy = MakeProxyType('ArrayProxy', (

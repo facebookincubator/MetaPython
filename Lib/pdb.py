@@ -653,7 +653,6 @@ class Pdb(bdb.Bdb, cmd.Cmd):
         if self.allow_kbdint:
             raise KeyboardInterrupt
         self.message("\nProgram interrupted. (Use 'cont' to resume).")
-        self.set_step()
         self.set_trace(frame)
 
     def reset(self):
@@ -3020,7 +3019,6 @@ class _PdbServer(Pdb):
                 # Check if the interpreter is finalizing every quarter of a second.
                 # Clean up and exit if so.
                 sock.settimeout(0.25)
-                sock.shutdown(socket.SHUT_WR)
                 while not shut_down.is_set():
                     try:
                         data = sock.recv(1024)

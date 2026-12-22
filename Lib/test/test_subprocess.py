@@ -1019,6 +1019,35 @@ class ProcessTestCase(BaseTestCase):
         self.assertEqual(stdout, "banana")
         self.assertEqual(stderr.encode(), b"pineapple\npear\n")
 
+    def test_communicate_timeout_after_eof(self):
+        # gh-163970: The output read before the child closed its pipes
+        # is kept if the child does not exit in time.
+        with os_helper.temp_dir() as dirname:
+            sentinel = os.path.join(dirname, 'sentinel')
+            code = textwrap.dedent(f"""
+                import os, time
+                os.write(1, b'spam')
+                os.write(2, b'eggs')
+                os.close(1)
+                os.close(2)
+                open({sentinel!a}, 'wb').close()
+                time.sleep(3600)
+            """)
+            with subprocess.Popen([sys.executable, '-c', code],
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as p:
+                try:
+                    # Wait until the child has closed its pipes.
+                    for _ in support.sleeping_retry(support.SHORT_TIMEOUT):
+                        if os.path.exists(sentinel):
+                            break
+                    with self.assertRaises(subprocess.TimeoutExpired) as c:
+                        p.communicate(timeout=0.5)
+                finally:
+                    p.kill()
+        self.assertEqual(c.exception.stdout, b'spam')
+        self.assertEqual(c.exception.stderr, b'eggs')
+
     def test_communicate_timeout_large_output(self):
         # Test an expiring timeout while the child is outputting lots of data.
         p = subprocess.Popen([sys.executable, "-c",
@@ -4068,6 +4097,21 @@ class Win32ProcessTestCase(BaseTestCase):
         with p:
             self.assertIn(b"physalis", p.stdout.read())
 
+    def test_shell_comspec_with_spaces(self):
+        # gh-101718: the path of the shell must be quoted in its command line.
+        cmd = os.path.join(os.environ['SystemRoot'], 'System32', 'cmd.exe')
+        with tempfile.TemporaryDirectory(prefix='dir with spaces ') as tmpdir:
+            comspec = os.path.join(tmpdir, 'cmd.exe')
+            shutil.copy(cmd, comspec)
+            for value in comspec, f'"{comspec}"':
+                with self.subTest(comspec=value):
+                    with os_helper.EnvironmentVarGuard() as env:
+                        env['ComSpec'] = value
+                        out = subprocess.check_output('echo %CMDCMDLINE%',
+                                                      shell=True)
+                    self.assertStartsWith(out.strip(),
+                                          os.fsencode(f'"{comspec}" /c'))
+
     def test_shell_encodings(self):
         # Run command through the shell (string)
         for enc in ['ansi', 'oem']:
@@ -4226,8 +4270,10 @@ class MiscTests(unittest.TestCase):
         try:
             dir = tempfile.mkdtemp()
             name = os.path.join(dir, "foo")
+            # The error message can be localized and not decodable
+            # with the encoding used by getstatusoutput().
             status, output = subprocess.getstatusoutput(
-                ("type " if mswindows else "cat ") + name)
+                ("type " if mswindows else "cat ") + name, errors="replace")
             self.assertNotEqual(status, 0)
         finally:
             if dir is not None:
