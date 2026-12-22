@@ -1,0 +1,5 @@
+description = "Keep the weakref alive while its callback runs"
+style = "static"
+patch_file = "hold-weakref-during-callback.patch"
+oncall = "plf"
+upstream_strategy = "Will not be upstreamed: CPython 3.13 and later already keep the weakref alive during the callback."

@@ -965,7 +965,12 @@ PyObject_ClearWeakRefs(PyObject *object)
             clear_weakref(current);
             if (callback != NULL) {
                 if (Py_REFCNT((PyObject *)current) > 0) {
+                    /* Hold the weakref for the call, as the tuple below and
+                     * 3.13+ do: a callback that drops the last other reference
+                     * to it must not be left with a freed argument. */
+                    Py_INCREF(current);
                     handle_callback(current, callback);
+                    Py_DECREF(current);
                 }
                 Py_DECREF(callback);
             }
