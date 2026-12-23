@@ -995,7 +995,7 @@ class BorrowedBuffer_TestCase(unittest.TestCase):
     def test_legacy_c_api_that_borrows_a_buffer(self):
         # PyObject_As{Char,Read,Write}Buffer have no header declaration in the
         # newer versions, so the test reaches them through ctypes.
-        import ctypes
+        ctypes = import_helper.import_module('ctypes')
 
         import _testcapi
 
