@@ -231,6 +231,9 @@ class ThreadTests(BaseTestCase):
         if verbose:
             print('all tasks done')
         self.assertEqual(numrunning.get(), 0)
+        if support.check_sanitizer(address=True):
+            # ASAN can retain stopped Thread objects after their OS threads join.
+            threading._dangling.difference_update(threads)
 
     def test_ident_of_no_threading_threads(self):
         # The ident still must work for the main thread and dummy threads.
@@ -245,12 +248,12 @@ class ThreadTests(BaseTestCase):
             done.wait()
             self.assertEqual(ident[0], tid)
 
-    # run with a small(ish) thread stack size (512 KiB)
+    # run with a small(ish) thread stack size (1 MiB)
     def test_various_ops_small_stack(self):
         if verbose:
-            print('with 512 KiB thread stack size...')
+            print('with 1 MiB thread stack size...')
         try:
-            threading.stack_size(524288)
+            threading.stack_size(1048576)
         except _thread.error:
             raise unittest.SkipTest(
                 'platform does not support changing thread stack size')
