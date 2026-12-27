@@ -1023,7 +1023,7 @@ class PdbConnectTestCase(unittest.TestCase):
         # Create a server socket that will wait for the debugger to connect
         self.server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.server_sock.bind(('127.0.0.1', 0))  # Let OS assign port
-        self.server_sock.listen(1)
+        self.server_sock.listen()
         self.port = self.server_sock.getsockname()[1]
 
     def _create_script(self, script=None):
